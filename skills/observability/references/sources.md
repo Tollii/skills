@@ -1,42 +1,37 @@
 # Sources and credit
 
-This skill arranges other people's ideas into a repeatable workflow. Use these sources when the skill does not settle a question. If a user asks why a rule exists or wants more detail than is written here, point them to the relevant source rather than guessing.
+This skill arranges established OpenTelemetry and wide-event practices into a portable workflow. When someone asks why a rule exists or wants deeper detail, point them to the source rather than guessing.
 
 ## Wide events
 
-The wide-event approach is the work of [Boris Tane](https://x.com/boristane). This skill does not restate his rules: [wide-events.md](wide-events.md) has the agent read and apply his `logging-best-practices` skill as written, and the logging checks in [maintenance.md](maintenance.md) are judged against it.
+The wide-event content model is the work of [Boris Tane](https://x.com/boristane). His `logging-best-practices` skill is embedded verbatim in [`vendor/logging-best-practices`](../vendor/logging-best-practices/SKILL.md) (MIT; source revision in its [UPSTREAM.md](../vendor/logging-best-practices/UPSTREAM.md)).
 
 | Source | Used for |
 | --- | --- |
-| [Logging Sucks](https://loggingsucks.com/) by Boris Tane | The main source: why log lines fail in distributed systems, what a wide event contains, the tail-sampling rules this skill uses by default, and how wide events relate to OpenTelemetry ("ideally, your wide events ARE your trace spans") |
-| [Observability wide events 101](https://boristane.com/blog/observability-wide-events-101/) by Boris Tane | "A span is just a wide event": the event built as span attributes, the basis for the root span as the default |
-| [OpenTelemetry Collector `tail_sampling` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/tailsamplingprocessor) | Policies (`boolean_attribute`, `status_code`, `latency`), `decision_wait`, and the same-instance requirement |
-| [Azure Monitor OpenTelemetry sampling](https://learn.microsoft.com/azure/azure-monitor/app/opentelemetry-sampling) | The distro's rate-limited default, trace-based log sampling, and why outcome-based sampling needs a Collector |
-| [Observability wide events 101](https://boristane.com/blog/observability-wide-events-101/) by Boris Tane | His longer introduction to wide events |
-| [Canonical log lines](https://stripe.com/blog/canonical-log-lines) on the Stripe blog | The same pattern under its older name: one information-dense line per request |
-| [`logging-best-practices`](https://github.com/boristane/agent-skills) agent skill by Boris Tane (MIT) | The logging rules themselves. Embedded verbatim in [`vendor/logging-best-practices`](../vendor/logging-best-practices/SKILL.md), with the revision in its [UPSTREAM.md](../vendor/logging-best-practices/UPSTREAM.md). On its own it installs with `npx add-skill boristane/agent-skills --skill "logging-best-practices"` |
+| [Logging Sucks](https://loggingsucks.com/) by Boris Tane | Why scattered log lines fail in distributed systems, what a wide event contains, tail-sampling rules, and "ideally, your wide events ARE your trace spans" |
+| [Observability wide events 101](https://boristane.com/blog/observability-wide-events-101/) by Boris Tane | Building the wide event as attributes on the root span (the default in this skill) |
+| [Canonical log lines](https://stripe.com/blog/canonical-log-lines) on the Stripe blog | One information-dense structured record per request per service hop |
+| [`logging-best-practices`](https://github.com/boristane/agent-skills) by Boris Tane (MIT) | Event content, cardinality, and business-context rules (`vendor/logging-best-practices/`) |
 
-## Tracing
-
-The tracing rules ([tracing.md](tracing.md), [backend.md](backend.md)) are general OpenTelemetry practice and are not taken from the sources above.
+## Tracing, backends and runtimes
 
 | Source | Used for |
 | --- | --- |
-| [OpenTelemetry documentation](https://opentelemetry.io/docs/) | SDK setup, exporters, context propagation, baggage |
-| [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/) | Attribute and field names |
-| [SDK environment variables](https://opentelemetry.io/docs/languages/sdk-configuration/) | The `OTEL_*` configuration the code relies on |
-| [W3C Trace Context](https://www.w3.org/TR/trace-context/) | The `traceparent` and `tracestate` headers |
-| [OpenTelemetry .NET](https://opentelemetry.io/docs/languages/dotnet/) and [Java](https://opentelemetry.io/docs/languages/java/) docs | The C# and Java assets |
-| [Client-side apps](https://opentelemetry.io/docs/platforms/client-apps/) in the OpenTelemetry docs | Browser and mobile tracing |
-| [.NET Aspire service defaults](https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/service-defaults) | The one-call `AddServiceDefaults()` setup pattern in the C# asset |
-| [Baggage span processor](https://github.com/open-telemetry/opentelemetry-java-contrib/tree/main/baggage-processor) (opentelemetry-java-contrib) | Copying request context to Java spans through configuration |
-| [Spring Boot starter](https://opentelemetry.io/docs/zero-code/java/spring-boot-starter/) and [OpenTelemetry with Spring Boot](https://spring.io/blog/2025/11/18/opentelemetry-with-spring-boot/) | Choosing between the Java agent and the two starters |
-| [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) | Real C# and Java services to compare against |
+| [OpenTelemetry documentation](https://opentelemetry.io/docs/) | SDK setup, exporters, span links, context propagation, baggage |
+| [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/) | Standard attribute names (`http.*`, `rpc.*`, `db.*`, `error.type`, `vcs.*`, `deployment.*`, `cloud.*`) |
+| [SDK environment variables](https://opentelemetry.io/docs/languages/sdk-configuration/) | Vendor-neutral `OTEL_*` configuration |
+| [W3C Trace Context](https://www.w3.org/TR/trace-context/) | `traceparent` and `tracestate` headers |
+| [OpenTelemetry Collector `tail_sampling` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/tailsamplingprocessor) | Outcome-based tail sampling (`boolean_attribute`, `status_code`, `latency`, `decision_wait`, single-instance routing) |
+| [OpenTelemetry .NET](https://opentelemetry.io/docs/languages/dotnet/) and [.NET Aspire service defaults](https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/service-defaults) | `Activity` / `ActivitySource`, `AddServiceDefaults()`, zero-dep Telemetry facade split |
+| [Azure Monitor OpenTelemetry sampling](https://learn.microsoft.com/azure/azure-monitor/app/opentelemetry-sampling) | Rate-limited `TracesPerSecond` default, trace-based log sampling, Application Insights table mapping and histogram flattening |
+| [OpenTelemetry Java](https://opentelemetry.io/docs/languages/java/), [Baggage span processor](https://github.com/open-telemetry/opentelemetry-java-contrib/tree/main/baggage-processor), and [Spring Boot starter](https://opentelemetry.io/docs/zero-code/java/spring-boot-starter/) | Java / Spring Boot setup, `@WithSpan`, and baggage-to-span copying |
+| [OpenTelemetry Python](https://opentelemetry.io/docs/languages/python/), [Go](https://opentelemetry.io/docs/languages/go/), and [Rust](https://opentelemetry.io/docs/languages/rust/) | Language idioms in [assets/other-languages.md](../assets/other-languages.md) |
+| [Client-side apps](https://opentelemetry.io/docs/platforms/client-apps/) | Browser, mobile and edge tracing |
 
-## What is this skill's own
+## What this skill adds
 
-The two-PR split, the rule that functions are traced where they are defined and enforced by lint, the traced layers, the adoption path with shrinking lint baselines, trace ids on the event and `enrich()` writing to both the event and the root span, the rule about what stays out of an event, the conventions doc, and the maintenance pass.
+The two-module facade/wiring split, `UnitOfWork` lifecycle (`success`/`error`/`cancelled`, outliving-task guard, `error.type` preservation on 5xx), narrow three-layer manual tracing rule, per-item linked root spans for batch jobs, privacy-by-design exception hygiene (message-free stack traces with inner-exception chains and origin-only deduping), mechanical schema-drift verification against `docs/observability.md`, the parallel-safe wide-event test harness, the 9-point exit-path diff review checklist, brownfield adoption with shrinking baselines, and the maintenance sweep.
 
-## For the conventions doc
+## For the project's conventions doc
 
-Link the three wide-event articles from the project's conventions doc, so people working in the repo can read the reasoning behind the logging rules.
+Link the three wide-event articles (*Logging Sucks*, *Observability wide events 101*, and *Canonical log lines*) from `docs/observability.md` so contributors can read the reasoning behind the model.

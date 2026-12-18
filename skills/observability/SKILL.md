@@ -1,118 +1,115 @@
 ---
 name: observability
-description: "Tracing and logging for any codebase, new or existing: OpenTelemetry tracing plus wide-event logging (one event per unit of work) across servers, browsers, mobile apps and edge workers. Use to set observability up, to bring existing tracing or logging up to standard, for a periodic maintenance pass, and for single changes such as tracing a function, fixing a log call or reviewing a diff's telemetry."
+description: "OpenTelemetry tracing and root-span wide events for any codebase, new or existing, across servers, background jobs, browsers, mobile apps and edge workers. Use to bootstrap observability from scratch, adopt an existing setup, add or change spans, wide-event fields or logs, review a diff's telemetry across every exit path, or run a periodic maintenance sweep."
 license: MIT
 ---
 
 # Observability
 
-Bring a codebase to the point where any request can be explained after the fact. Two things do that: distributed tracing through OpenTelemetry, and one wide event per unit of work in place of scattered log lines.
+Any request, job or batch item must be explainable after the fact from two things: its OpenTelemetry trace, and one **wide event** per unit of work (by default, the root span itself) in place of scattered log lines.
 
-Tracing is this skill's own subject. The logging rules are Boris Tane's `logging-best-practices` skill, embedded verbatim in [vendor/logging-best-practices](vendor/logging-best-practices/SKILL.md); this skill applies it and ties its events to the traces.
+There are no duplicate metrics to keep in step. Counts, rates and latencies come from querying wide events and spans. Add OpenTelemetry metrics only for state no unit of work carries (queue depth, connection pools, runtime memory), for dashboards that already depend on them, or for request and error counts once sampling is enabled.
 
-There are no separate metrics. Counts, rates and latencies come from querying wide events and spans in the backend. Add OpenTelemetry metrics only for what no unit of work carries, such as queue depth, connection-pool use or runtime memory, where the project already has metrics and dashboards that depend on them, or for request and error rates once sampling is turned on, because kept events are then no longer a full count.
+The wide-event content model is Boris Tane's `logging-best-practices` skill, embedded verbatim in [vendor/logging-best-practices](vendor/logging-best-practices/SKILL.md). This skill supplies the portable OpenTelemetry architecture, the unit-of-work primitives, privacy and schema discipline, enforcement, and review procedures.
 
 ## Files in this skill
 
-Read only what the current step needs.
+Read only what the current mode and language need.
 
 | File | Read it when |
 | --- | --- |
-| [references/backend.md](references/backend.md) | Deciding where telemetry goes, and for browser, mobile and edge code |
-| [references/tracing.md](references/tracing.md) | Building or fixing tracing (PR 1), including sampling |
-| [references/wide-events.md](references/wide-events.md) | Building or fixing wide events (PR 2): applying `logging-best-practices` and tying events to traces |
-| [vendor/logging-best-practices](vendor/logging-best-practices/SKILL.md) | Writing or judging any logging code. Boris Tane's skill, verbatim; read all of it |
-| [references/adopt.md](references/adopt.md) | The project already has tracing or logging that this skill did not build |
-| [references/maintenance.md](references/maintenance.md) | Both halves exist and follow this skill |
-| [references/sources.md](references/sources.md) | A rule needs its reasoning, or someone asks where it comes from |
-| [assets/sdk-setup.md](assets/sdk-setup.md), [assets/tracing-helper.md](assets/tracing-helper.md), [assets/wide-event-middleware.md](assets/wide-event-middleware.md) | Writing the TypeScript pieces |
-| [assets/dotnet.md](assets/dotnet.md) | Writing the same pieces in C# / ASP.NET Core |
-| [assets/java.md](assets/java.md) | Writing the same pieces in Java / Spring Boot |
-| [assets/conventions-doc.md](assets/conventions-doc.md) | Creating or extending the project's conventions doc |
-| [scripts/survey.sh](scripts/survey.sh) | Step 1, to collect the mechanical facts quickly |
+| [references/architecture.md](references/architecture.md) | Bootstrapping a new project or recreating the facade, unit-of-work, batch-item, privacy, and guardrail architecture in any language |
+| [references/backend.md](references/backend.md) | Choosing a backend, configuring OTLP or Azure Monitor / Application Insights, or tracing browser, mobile and edge clients |
+| [references/tracing.md](references/tracing.md) | Building or fixing tracing and units of work (PR 1), including narrow traced layers and sampling |
+| [references/wide-events.md](references/wide-events.md) | Building or fixing wide events (PR 2): outcome vs domain outcome, exception hygiene, schema-drift enforcement, and sampling |
+| [vendor/logging-best-practices](vendor/logging-best-practices/SKILL.md) | Judging what business context an event should contain. Boris Tane's skill, verbatim; when the root span is the event, its logger, JSON and log-level rules have nothing to act on |
+| [references/review.md](references/review.md) | Reviewing a diff's telemetry across every exit path |
+| [references/adopt.md](references/adopt.md) | Bringing existing tracing or logging up to standard with shrinking baselines |
+| [references/maintenance.md](references/maintenance.md) | Running a periodic sweep over changes since `Last swept` |
+| [references/sources.md](references/sources.md) | Someone asks why a rule exists |
+| [assets/dotnet.md](assets/dotnet.md) | Implementing in C# / ASP.NET Core / .NET Aspire |
+| [assets/typescript.md](assets/typescript.md) | Implementing in TypeScript / Node / Bun / Deno |
+| [assets/java.md](assets/java.md) | Implementing in Java / Spring Boot |
+| [assets/other-languages.md](assets/other-languages.md) | Implementing in Python, Go or Rust |
+| [assets/conventions-doc.md](assets/conventions-doc.md) | Creating or extending the project's `docs/observability.md` |
+| [scripts/survey.sh](scripts/survey.sh) | Step 1 of setup, adoption or maintenance to collect mechanical facts |
 
-The assets are starting points to adapt to the project's framework and naming, not files to copy unchanged.
-
-### Other languages
-
-The rules are the same everywhere; only the idiom changes.
-
-| Language | Setup | Traced at the definition | Request context | Lint rules |
-| --- | --- | --- | --- | --- |
-| TypeScript | One module loaded first | `traced()` wrapper | `AsyncLocalStorage` | ESLint or Biome rule, or a script |
-| C# | `builder.AddServiceDefaults()` (Aspire's, or the same pattern) | `Traced.Run(...)` as the method body | `AsyncLocal` holding a shared object | BannedApiAnalyzers, plus a Roslyn check |
-| Java | The Java agent and `OTEL_*` env vars; no code | `@WithSpan` | Baggage, copied to spans by configuration | ArchUnit tests |
-| Python | `opentelemetry-instrument` or one module | `@tracer.start_as_current_span(...)` as a decorator | `contextvars` | ruff (`T20`, banned-api) |
-| Go | One package called from `main` | `ctx, span := tracer.Start(ctx, ...)` and `defer span.End()` as the first lines | `context.Context` | forbidigo, or a `go/analysis` pass |
+Assets are blueprints to adapt to the project's framework and naming, never files to copy blindly.
 
 ## Step 1: find out where the project stands
 
-Read before deciding anything. Run `bash <this skill's folder>/scripts/survey.sh` from the repository root for the facts a search can find (telemetry dependencies, `console.*` counts, inline spans, earlier runs), then read the code for the rest:
+Read before deciding anything. Run `bash <this skill's folder>/scripts/survey.sh` from the repository root for mechanical facts (telemetry packages, `console.*` / stdout counts, direct span calls, earlier runs), then read the code for:
 
-- **Stack.** Languages, runtimes (Node, Bun, Deno, .NET, JVM, edge workers, serverless, a managed backend), web framework, monorepo layout, and which packages are deployed services, browser or mobile clients, or libraries.
-- **Units of work.** HTTP routes, and everything else that starts work: queue consumers, scheduled jobs, webhooks, CLI commands, and on clients page loads, navigations and user actions.
-- **Existing telemetry.** OpenTelemetry packages, vendor SDKs or agents (APM, error tracker, analytics, RUM), a logger library, how much `console.*` there is, and any env vars, infra config, CI secrets or docs that name a backend.
-- **Identity.** What identifies the user and the tenant (org, workspace, business, account), where in a request they become known, and what the domain's main entities are.
-- **Conventions.** Linter, test runner, branch and commit style, PR template, and any PR-filing skill or contributing guide in the repo.
-- **Earlier runs of this skill.** A conventions doc (`docs/observability.md` by default), and branches or PRs named `observability/*`, open or merged. The conventions doc holds the decisions already made for this repository, and they stand.
+- **Stack:** languages, runtimes, web framework, background/queue workers, monorepo layout (deployed hosts vs shared domain libraries vs clients).
+- **Units of work:** HTTP routes, scheduled/batch jobs, queue consumers, webhooks, startup migrations, CLI commands, and client page loads / actions.
+- **Existing telemetry:** OpenTelemetry packages, vendor SDKs/agents, loggers, and env vars or infra config naming a backend.
+- **Identity:** how actors/users, tenants/orgs, and main domain entities are identified, and where each becomes known.
+- **Earlier runs:** a conventions doc (`docs/observability.md` by default) and any `observability/*` branches or PRs. Decisions recorded in the conventions doc stand unless they no longer fit the code.
 
-For a narrow change, the conventions doc and the code around the change are enough; skip the survey.
+For a narrow change or diff review, read the project's `docs/observability.md` and the changed code; skip the full survey.
 
 ## Step 2: pick the mode
 
-| What you find, or what was asked | Mode |
+| Situation or request | Mode |
 | --- | --- |
-| A single change: trace a function, fix a log call, add a field, review a diff's telemetry, answer a question | **Narrow change.** Apply the rules below and the relevant reference to that change only. Follow the conventions doc if there is one. Open no branches or PRs beyond what was asked. If the project has no setup to build on, say so and offer a full setup or adoption instead of inventing one piece. |
-| No tracing, no logging worth keeping | **Full setup:** steps 3, 4, 5, 6 |
-| Tracing or logging that this skill did not build: a vendor agent, inline spans, a logger with scattered lines | **Adopt:** [references/adopt.md](references/adopt.md) |
-| Tracing exists and follows this skill (merged, or PR 1 open), no wide events | Resume at step 5 |
-| Both halves exist and follow this skill | **Maintenance pass:** [references/maintenance.md](references/maintenance.md) |
+| A single change: trace a boundary, add a field, fix a log call | **Narrow change.** Follow `docs/observability.md` and the universal rules below; update the schema table in the same commit. Open no extra PRs. If no setup exists yet, say so and offer a bootstrap or adoption. |
+| Review a branch or diff's telemetry | **Diff review:** [references/review.md](references/review.md). Walk every changed endpoint, handler, port, adapter and job across every exit path. |
+| No tracing, no logging worth keeping | **Bootstrap (full setup):** read [references/architecture.md](references/architecture.md), then run steps 3–6 below. |
+| Existing tracing or logging not built by this skill | **Adopt:** [references/adopt.md](references/adopt.md). |
+| Tracing exists and follows this skill, no wide events yet | Resume at step 5. |
+| Both halves exist and follow this skill | **Maintenance pass:** [references/maintenance.md](references/maintenance.md). |
 
-Judge by the code, not only by the doc. A conventions doc with no tracing helper behind it means setup was never finished.
+Judge by the code, not the doc alone. A conventions doc with no working telemetry facade behind it means setup was never finished.
 
-## Step 3: decide where telemetry goes
+## Full setup (bootstrap)
 
-Follow [references/backend.md](references/backend.md). In short: the code stays vendor-neutral (OpenTelemetry SDK, OTLP exporter, standard `OTEL_*` env vars), an existing backend wins, otherwise ask one question with a recommendation, and if nobody answers go ahead with plain OTLP and say so at the top of PR 1. Browser, mobile and edge code follow the same rules, with the additions in its last section.
+### Step 3: decide where telemetry goes
 
-## Step 4: PR 1, tracing
+Follow [references/backend.md](references/backend.md). Keep application code vendor-neutral (OpenTelemetry SDK, OTLP exporter, standard `OTEL_*` env vars). An existing backend wins; otherwise ask one question with a recommendation, or default to plain OTLP and state so at the top of PR 1.
 
-Branch `observability/tracing` from the default branch. Build what [references/tracing.md](references/tracing.md) lists: SDK setup in one module, one tracing helper applied where functions are defined, request context on every span, W3C propagation in and out (clients included), a sampling decision, and a lint rule that fails the build on an untraced I/O function or a span opened anywhere else. Prove it with in-memory-exporter tests before calling it done.
+### Step 4: PR 1, tracing and unit of work
 
-## Step 5: PR 2, wide events
+Branch `observability/tracing` from the default branch. Follow [references/architecture.md](references/architecture.md) and [references/tracing.md](references/tracing.md):
 
-Branch `observability/wide-events`; the reference says what to branch from while PR 1 is still open.
+1. Split a zero-dependency telemetry facade (`enrich`, `setRequestContext`, `traced`) from the service/SDK wiring module so domain libraries never pull in exporters or web frameworks.
+2. Wire SDK setup, W3C `traceparent` propagation, request-scoped `UnitOfWork`, non-HTTP root spans (`CONSUMER` kind), linked per-item roots for batch jobs, and sampling config.
+3. Add mechanical guardrails banning raw tracer/console APIs outside the telemetry module and checking that every executable host wires telemetry.
+4. Prove it with parallel-safe, in-memory exporter tests.
 
-Follow [references/wide-events.md](references/wide-events.md). First decide where the event lives: by default the root span is the event; a logged event beside it is the exception, for log-first backends. What the event contains comes from the embedded `logging-best-practices` skill, read in full. This skill adds only what that one cannot know: one `enrich()` function that writes to the root span (and the logged event, if there is one), the replacement of existing log calls, a lint rule against stray logging, sampling when it is needed, and what must stay out of an event. Prove it with tests.
+### Step 5: PR 2, wide events and schema discipline
 
-## Step 6: the conventions doc
+Branch `observability/wide-events` (from PR 1 if still open, otherwise from the default branch). Follow [references/wide-events.md](references/wide-events.md):
 
-PR 1 creates it from [assets/conventions-doc.md](assets/conventions-doc.md) and PR 2 extends it. It lives at `docs/observability.md`, or wherever the project keeps such docs. It is how the next person, and the next run of this skill, learns what was decided, so keep it short and keep it true.
+1. Use the root span as the wide event by default (a logged event beside it only for log-first backends, using `ERROR` level for failures and `INFO` for successes).
+2. Add framework `outcome` (`success` / `error` / `cancelled`), domain `error.type` survival on 5xx, exception-message hygiene (types + inner stack traces, no raw messages), and framework log filters suppressing duplicate SQL/HTTP/exception logs.
+3. Replace scattered in-request logs with `enrich()` calls using flat dotted `snake_case` keys and primitive values.
+4. Add a schema-drift check verifying emitted literal keys against `docs/observability.md`'s schema table, and prove wide-event behaviour in feature tests.
+
+### Step 6: the conventions doc
+
+Create `docs/observability.md` from [assets/conventions-doc.md](assets/conventions-doc.md) in PR 1 and extend it in PR 2. Keep it short, truthful, and updated in the same commit whenever a field, traced layer, or decision changes.
 
 ## Rules that hold in every mode
 
-- **Definitions, not call sites.** A function is traced by wrapping its definition, or by opening its span as the first statement of its own body where the language has no wrapper. Spans opened mid-function or around a call drift, and no tool can tell which ones are missing.
-- **Trace what crosses a boundary.** Entry points and functions that do I/O get spans; pure computation does not. Spans cost money and attention.
-- **Vendor-neutral code.** Changing backend is a config change. With no endpoint set, the app still runs.
-- **Event rules come from `logging-best-practices`, unmodified.** Do not paraphrase, trim or override them here, and do not edit the embedded copy. Its logger, JSON and level rules apply when the event is logged; when the root span is the event, they have nothing to act on.
-- **One event per unit of work.** Handlers add fields; they do not write log lines.
-- **Tests are the proof.** A clean typecheck does not show that telemetry works.
-- **No setup that looks complete and emits nothing.** If part of the system cannot be instrumented, say so in the PR and in the conventions doc.
-- **Earlier decisions stand** unless they no longer fit the code. The conventions doc records them.
+- **One event per unit of work.** Handlers, ports and jobs enrich the active unit of work's wide event (`enrich` / `setRequestContext`); they write no scattered log lines. Reserve host logs for startup, shutdown and lifecycle events outside any unit of work.
+- **Enriching needs no manual span.** Every traced HTTP request already has a root span and unit of work. Put manual spans (`traced` / `Traced.RunAsync` / `@WithSpan`) at the function definition in **three places only**: non-HTTP roots (jobs, consumers, startup tasks), uninstrumented I/O, and slow or independently failing sub-steps. Leave instrumented I/O (HTTP clients, DB drivers) and ordinary handlers or pure domain logic unspanned.
+- **One root wide event per batch item.** Inside a periodic job or queue batch, each item runs in its own unparented `CONSUMER` root span linked to the tick or producer span, with the outer unit of work detached before starting the span so items never overwrite or inherit each other's fields.
+- **Framework owns `outcome`; domain owns domain outcomes.** The framework sets `outcome` (`success`, `error`, `cancelled`), error status and exception `error.type`. Domain code records bounded literal codes (`operation.outcome`, `target_system.outcome`, `auth.decision`, `downstream.failure`) on every exit path, including early returns (`401`, `403`, `404`, `409`, `503`) and non-exception `5xx` responses (`error.type`).
+- **Technical IDs only; no raw exception messages.** Keep PII, secrets, bodies, usernames, emails and raw `Exception.Message` out of attributes, span names and exception events. Set tenant/scope IDs only after authentication and before authorization.
+- **Schema table is the source of truth.** Document every field (name, bounded values, presence) in `docs/observability.md` no later than the commit that first sets it, and enforce it mechanically against drift.
+- **Tests are the proof.** Assert important telemetry fields beside behaviour using an in-memory span harness — never only on a clean build, and never in brittle telemetry-only unit tests.
+- **Vendor-neutral and safe offline.** Changing backend is a config change. With no endpoint configured, the app still runs and spans still record for tests.
 
-## Pull requests and the final report
+## Pull requests and final report
 
-Follow the repository's own conventions for branches, commits and PR descriptions, including any PR skill or template it has. Never push to the default branch. If you cannot push or open PRs from where you are running, leave the branches committed locally and say exactly what is left to do. If an earlier PR from this skill is still open, add to it or report that it is waiting for review; do not open a competing one.
+Follow the repository's branch, commit and PR conventions. Never push to the default branch. Each PR description states what was added, how it was verified, required env vars/secrets, and anything skipped with reason.
 
-Each PR description covers what was added, how it was verified, what the reviewer needs to set (env vars, secrets), and anything skipped with the reason. PR 2 says that it is stacked on PR 1 when it is.
-
-The final message to the user gives:
-
-- The PR links.
-- The backend decision, and whether it was found in the project, chosen by them, or defaulted.
-- Where the event lives, and whether sampling is on (with its rules) or not yet.
-- The env vars to set before telemetry flows.
-- Anything that needs their judgment: opt-outs you were unsure about, fields you left out for privacy, parts of the system that could not be instrumented.
+End every bootstrap, adoption or maintenance run with:
+- PR links (or local branches if unable to push).
+- Backend decision (found, chosen, or defaulted) and where the event lives.
+- Sampling decision and env vars required before telemetry flows.
+- Any gaps or items needing human judgment.
 
 ## Credit
 
-The wide-event half of this skill is the work of Boris Tane: his `logging-best-practices` skill, from [Logging Sucks](https://loggingsucks.com/). The tracing half is general OpenTelemetry practice. The full list, and what each source is used for, is in [references/sources.md](references/sources.md). The skill is under the MIT licence in `LICENSE`, which also says how his files are included. When a user asks why a rule exists, point them to the source rather than guessing.
+The wide-event content model is Boris Tane's `logging-best-practices` skill ([Logging Sucks](https://loggingsucks.com/)), embedded verbatim in `vendor/logging-best-practices`. See [references/sources.md](references/sources.md) and `LICENSE`.

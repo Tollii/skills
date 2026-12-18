@@ -9,7 +9,7 @@ Whatever the backend is, application code uses the OpenTelemetry SDK with the OT
 - `OTEL_SERVICE_NAME`
 - `OTEL_RESOURCE_ATTRIBUTES`
 
-Keep vendor SDKs and agents out of application code, so that changing backend is a config change. With no endpoint set, the app must still run: print spans to the console in development and export nothing in production.
+Keep vendor SDKs and agents out of application code so changing backend is a config change. With no endpoint set, the app must still start and run normally: spans still record and propagate (used by tests and offline runs), with console output only in local development (or only host startup/shutdown outside development so crash traces survive in container logs).
 
 ## Choosing the backend
 
@@ -25,53 +25,60 @@ In this order:
 
 1. A tool the project already pays for that accepts OTLP, such as its error tracker or APM.
 2. The hosting platform's own tracing, if it has one.
-3. Otherwise a backend built for high-cardinality events, where any field can be queried without declaring it first. Wide events are only useful if you can filter and group by fields like user id. Honeycomb, Axiom, and ClickHouse-based tools such as SigNoz are examples; the Grafana stack is the common self-hosted choice.
+3. Otherwise a backend built for high-cardinality events, where any field can be queried without declaring it first. Wide events are only useful if you can filter and group by fields like `actor.id` or `operation.id`. Honeycomb, Axiom, and ClickHouse-based tools such as SigNoz are examples; the Grafana stack (Tempo/Loki) is the common self-hosted choice.
 
 Pricing, free tiers and OTLP support change, so check current docs before naming one, and give the reason for the pick in a sentence.
 
 ## Azure Monitor and Application Insights
 
-Application Insights fits the default design (root span as the event): server and consumer root spans become rows in `requests`, their attributes land in `customDimensions`, and KQL filters and groups by any of them. Things to know:
+Application Insights fits the default design (root span as the event): `SERVER` and `CONSUMER` root spans become rows in `requests`, their attributes land in `customDimensions`, and KQL filters and groups by any of them (`requests | where tostring(customDimensions["tenant.id"]) == "..."`).
 
-- **Span kind decides the table.** Only `SERVER` and `CONSUMER` spans become `requests`; `INTERNAL`, `CLIENT` and `PRODUCER` spans become `dependencies`. Give the root span of a job, scheduled task or CLI command kind `SERVER` or `CONSUMER`, or its event lands among the dependencies.
-- **Limits.** Property keys up to 150 characters, values up to 8,192. Keep values short; the content rule (ids, not bodies) already does.
-- **Check, don't assume:** whether `customDimensions` values arrive as strings (then numeric fields need `todouble()` or `toint()` in KQL), and which tables native OTLP ingestion writes to, if the project uses it.
-- **The distro samples by default.** Microsoft's Azure Monitor OpenTelemetry distro samples at five traces per second in .NET, Node.js and Python, and the Java agent is rate-limited by default since 3.4.0. That drops errors as readily as successes. Set the sampler explicitly.
-- **Trace-based log sampling** drops log records whose trace was sampled out. It is on by default in .NET and Java, off in Node.js and Python. With a logged event, know which way it is set.
+Hard-won pitfalls to handle explicitly:
 
-Sampling in Application Insights, when it is needed, has two paths, and neither does everything:
+- **Span kind decides the table.** Only `SERVER` and `CONSUMER` spans land in `requests`; `INTERNAL`, `CLIENT` and `PRODUCER` spans land in `dependencies`. Give every non-HTTP root unit of work (background job, batch item, queue consumer, startup task) kind `CONSUMER` by default.
+- **Standalone exporter vs distro (.NET).** On .NET Aspire, prefer wiring `Azure.Monitor.OpenTelemetry.Exporter` (`UseAzureMonitorExporter`) rather than `Azure.Monitor.OpenTelemetry.AspNetCore` so Aspire's OpenTelemetry pipeline stays single-sourced and sampling stays explicit.
+- **Default rate-limited sampling drops errors.** Both the Azure Monitor distro and `Azure.Monitor.OpenTelemetry.Exporter` default to `TracesPerSecond = 5` (in .NET, Node.js, Python; Java agent rate-limited since 3.4.0), silently dropping errors alongside successes. Override explicitly (`TracesPerSecond = null`, `SamplingRatio = 1.0F`) to keep 100% of traces until volume requires tail sampling.
+- **Empty `exception.message` drops the whole exception item.** When suppressing `Exception.Message` for privacy, set `exception.message` to the exception type name, never `""`, or Application Insights silently drops the `exceptions` row.
+- **Trace-based log sampling (.NET / Java).** Enabled by default in .NET and Java; on newer runtimes (e.g. .NET 11 random trace flags) it can drop every log written inside a span. Set `EnableTraceBasedLogsSampler = false` explicitly if host logs inside spans are expected, and verify on the wire.
+- **Histograms flatten in `customMetrics`.** Azure Monitor stores OTel duration histograms as count, sum, min and max only — no buckets, so tail percentiles (p95/p99) cannot be computed from `http.server.request.duration`. Compute **availability and traffic** from the metric (safe under future trace sampling) and **tail latency** from `percentile(duration, 95)` over `requests` spans while keeping 100% of traces.
+- **Silent export failures.** Exporter errors go to `EventSource` / internal diagnostics, not `ILogger`. A wrong connection string, blocked egress, or read-only `/tmp` (offline storage) drops 100% of telemetry silently. Document a post-deploy check verifying the new `service.version` appears in `requests`.
+- **Limits & types.** Keep keys <= 150 chars and values <= 8,192 chars; cast numeric `customDimensions` with `todouble()` / `toint()` in KQL if exported as strings. Correlate error responses (e.g. RFC 9457 `ProblemDetails`) with the 32-hex `TraceId` matching Application Insights `operation_Id`.
 
-| | (a) The distro's sampler | (b) Collector tail sampling |
+Sampling in Application Insights, when volume later requires it, has two paths:
+
+| | (a) Exporter/distro sampler | (b) Collector tail sampling |
 | --- | --- | --- |
-| **How** | Distro in the app, fixed-percentage or rate-limited sampling | Vendor-neutral SDK with `parentbased_always_on`, OTLP to a Collector with `tail_sampling`, exported to Azure Monitor |
-| **Keeps every error** | No; it decides at the start of a request, and ignores upstream decisions | Yes, with the rules in [wide-events.md](wide-events.md#sampling) |
-| **Portal counts** | Correct: the distro tells Application Insights the rate, and `itemCount` scales the views | Overstated for errors: the exporter writes no rate, so `itemCount` stays 1; take counts from metrics |
-| **Support** | Microsoft's | Community: Microsoft documents outcome-based sampling as needing a downstream Collector and does not support it |
+| **How** | Rate-limited or fixed-percentage in-app sampling | Vendor-neutral SDK (`parentbased_always_on`) -> OTLP Collector with `tail_sampling` -> Azure Monitor |
+| **Keeps every error** | No; decides at request start and ignores upstream decisions | Yes, using the rules in [wide-events.md](wide-events.md#sampling) |
+| **Portal counts** | Scaled via `itemCount` | `itemCount` stays 1; take availability/traffic counts from metrics |
+| **Support** | Microsoft's | Community (Microsoft documents outcome-based sampling as needing a Collector) |
 
-Path (a) breaks this skill's vendor-neutral rule; path (b) keeps it. Without sampling, neither matters: keep every trace and the portal's counts are right. Record the path in the conventions doc.
+Without sampling, neither trade-off applies: keep every trace and portal counts stay exact. Record the decision in `docs/observability.md`.
 
 ## Local viewing
 
-Give developers a way to see traces locally from day one: a single-container OTLP viewer (Jaeger, or Grafana's `otel-lgtm` image), documented in the conventions doc.
+Give developers a one-command local OTLP viewer from day one and document it in `docs/observability.md`:
+- **.NET Aspire:** `aspire start` + Aspire Dashboard (or CLI `aspire otel traces` / `aspire otel logs`).
+- **Other stacks:** a single-container OTLP viewer such as Jaeger or Grafana's `otel-lgtm` image.
 
 ## Browser, mobile and edge
 
-Clients and constrained runtimes are in scope, and they follow the same rules as servers: one setup module, spans at the definition, request context, propagation, no stray logging. What differs is the same for all three: the code runs somewhere you don't control, it can't hold secrets, and it may stop at any moment.
+Clients and constrained runtimes follow the same rules as servers: one setup module loaded first, spans at the definition, root span as the wide event, propagation, no stray `console.*`. What differs is that client code runs outside your control, cannot hold secrets, and may be suspended at any moment:
 
-- **SDK.** Use the platform's OpenTelemetry SDK: `@opentelemetry/sdk-trace-web` in the browser, the Swift and Android SDKs on mobile, and the platform's supported path, or a small OTLP-over-fetch exporter, on edge workers and managed functions.
-- **Units of work.** A page load, a navigation or a user action (submit, purchase, upload) gets a root span. Its children are the calls it makes. On a client, that root span is the wide event: put the fields there through the same `enrich()` idea rather than shipping a separate log stream, unless the project already has one.
-- **Propagation to your own APIs.** Inject `traceparent` into calls to the project's own origins only, never third parties (in the browser: `propagateTraceHeaderCorsUrls` on the fetch and XHR instrumentations). Cross-origin APIs must allow the `traceparent` and `tracestate` request headers in CORS. The server then continues the client's trace.
-- **No secrets in the client.** A backend API key in a bundle or an app is public. Export to an endpoint the project controls: an OpenTelemetry Collector or a small proxy route that adds auth, with rate limits.
-- **Flushing.** The runtime can end before a batch is sent. In the browser, flush on `visibilitychange` to hidden (with `fetch` `keepalive` or `sendBeacon`); on edge workers, hand the flush to `waitUntil` or the platform's equivalent; on mobile, flush when the app goes to the background.
-- **Privacy and consent.** Strip query strings and fragments from URLs, never record input values, and use the user id only where the product's consent rules allow client telemetry. Where consent is required, the SDK starts only after it is given; record that in the conventions doc.
-- **Sampling.** See [tracing.md](tracing.md#9-sampling); clients usually start lower than servers.
-- **Proof.** The same in-memory-exporter tests run in the client's test runner, and one test shows an outgoing call to the API carries `traceparent` while a third-party call does not.
+- **SDK:** `@opentelemetry/sdk-trace-web` (fetch/XHR instrumentations) in the browser, Swift/Android OTel SDKs on mobile, or the platform's supported OTLP-over-fetch exporter on edge workers.
+- **Units of work:** page loads, navigations, and user actions that trigger backend work (submits, purchases) each get a root span enriched with the same field names the backend uses (`tenant.id`, `operation.kind`, `operation.id` once returned).
+- **Propagate only to your own APIs:** inject `traceparent` strictly into your own backend origins (browser: `propagateTraceHeaderCorsUrls`), never third parties. Cross-origin APIs must allow `traceparent` and `tracestate` in CORS.
+- **No secrets in the client:** never embed backend API keys or Application Insights connection strings in a bundle or app. Export through an endpoint you control (a BFF proxy route or Collector) with rate limits.
+- **Flushing:** flush on `visibilitychange` to hidden using `fetch` `keepalive` or `sendBeacon` in browsers, `waitUntil` on edge workers, and background transitions on mobile.
+- **Privacy and consent:** strip query strings and fragments from URLs, never record form inputs, use technical IDs only, and start the SDK only after consent where required.
+- **Sampling:** if the client samples healthy sessions, servers follow its decision via `traceparent`; set the client share deliberately.
+- **Proof:** an in-memory exporter test in the client's test runner showing a root span with children, `traceparent` injected on calls to your API, and **no** `traceparent` on third-party calls.
 
-Clients can go in PR 1 with the servers. When they are large enough to review on their own, give them their own branch, `observability/client-tracing`, and say so in PR 1.
-
-If part of the system cannot be traced, or cannot export, say so in the PR and in the conventions doc. Do not leave a setup that looks complete and silently emits nothing.
+Clients can land in PR 1 or their own `observability/client-tracing` branch when large enough to review separately. If a runtime cannot be instrumented yet, record it under "Deliberately left out" in `docs/observability.md` rather than shipping a setup that silently emits nothing.
 
 ## References
 
-- [OTLP exporter configuration](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/) for the endpoint and header env vars.
-- [General SDK configuration](https://opentelemetry.io/docs/languages/sdk-configuration/general/) for the service name and resource attributes.
+- [OTLP exporter configuration](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/)
+- [General SDK configuration](https://opentelemetry.io/docs/languages/sdk-configuration/general/)
+- [Azure Monitor OpenTelemetry sampling](https://learn.microsoft.com/azure/azure-monitor/app/opentelemetry-sampling)
+- [OpenTelemetry client-side apps](https://opentelemetry.io/docs/platforms/client-apps/)

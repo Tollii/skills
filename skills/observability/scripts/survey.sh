@@ -32,7 +32,8 @@ sources=(
 # project's own habits.
 skip=(
   ':!node_modules' ':!**/node_modules/**' ':!vendor' ':!**/vendor/**'
-  ':!dist' ':!build' ':!**/_generated/**' ':!**/generated/**'
+  ':!dist' ':!build' ':!bin' ':!**/bin/**' ':!obj' ':!**/obj/**' ':!target' ':!**/target/**'
+  ':!**/_generated/**' ':!**/generated/**'
   ':!.agents' ':!.claude' ':!.codex'
 )
 
@@ -111,12 +112,11 @@ section "OTEL_* configuration mentioned in"
 found="$(git grep -l -E 'OTEL_[A-Z_]+' -- "${skip[@]}" 2>/dev/null | head -20)"
 if [ -n "$found" ]; then echo "$found"; else none; fi
 
-section "Direct output calls (console.*, Console.Write*, System.out/err)"
-summarize 'console\.(log|info|warn|error|debug|trace)\(|Console\.Write(Line)?\(|System\.(out|err)\.print'
+section "Direct output calls (console.*, Console.Write*, System.out/err, fmt.Print*, println!)"
+summarize 'console\.(log|info|warn|error|debug|trace)\(|Console\.Write(Line)?\(|System\.(out|err)\.print|fmt\.Print(f|ln)?\(|e?println!\('
 
-
-section "Spans opened directly (startSpan, startActiveSpan, StartActivity, spanBuilder)"
-summarize '\.(startSpan|startActiveSpan|StartActivity|spanBuilder)\('
+section "Spans opened directly (startSpan, startActiveSpan, StartActivity, spanBuilder, start_as_current_span)"
+summarize '\.(startSpan|startActiveSpan|StartActivity|spanBuilder|start_as_current_span|start_span)\('
 
 if [ -n "$since" ]; then
   section "Source files changed since $since"
