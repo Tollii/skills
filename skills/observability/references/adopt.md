@@ -1,50 +1,46 @@
 # Adopting existing observability
 
-This runs when the project already has tracing or logging that this skill did not build: a vendor agent, an APM SDK, inline spans, a logger with scattered lines, or a half-finished OpenTelemetry setup. The goal is the same end state as a full setup, reached by keeping what works and changing the rest in reviewable steps. It is not a rewrite.
+Use when the repository already has tracing or logging not built by this skill: a vendor agent, an APM SDK, inline spans, scattered log lines, or a partial OpenTelemetry setup. Reach the target architecture in [architecture.md](architecture.md) in reviewable steps — keep what works, replace the rest incrementally.
 
 ## 1. Inventory before judging
 
-From the survey and the code, write down:
+From `scripts/survey.sh` and reading the code, record:
 
-- **Where telemetry goes now,** and who looks at it: dashboards, alerts, on-call runbooks, saved queries. These are users of the current setup, and they break if field or span names change without warning.
-- **What produces it:** auto-instrumentation, a vendor agent, a vendor SDK called from code, inline spans, a logger, `console`.
-- **How much there is:** inline spans, log calls and `console` calls per package (the survey counts them).
-- **What already matches this skill** and needs no change.
+- **Where telemetry goes now,** and who depends on it: dashboards, alerts, on-call runbooks, saved queries. Renaming fields or spans silently breaks them.
+- **What produces it:** auto-instrumentation, vendor agent/SDK, inline spans, logger libraries, stdout calls.
+- **Volume of debt:** inline span counts and stray log/console counts per package or service.
+- **What already matches the target** and needs no change.
 
-## 2. Write the conventions doc for what is there
+## 2. Document current truth + gaps
 
-Start [the conventions doc](../assets/conventions-doc.md) by describing the current setup truthfully, including what it does not do yet. Add a **Gaps** section listing each difference from the target in steps 4 and 5 of `SKILL.md`, with the plan for it. This doc is the adoption plan the user reviews, and it becomes the normal conventions doc as the gaps close.
+Create `docs/observability.md` from [assets/conventions-doc.md](../assets/conventions-doc.md) describing the current setup truthfully, and add a **Gaps** section listing each difference from [architecture.md](architecture.md) with the plan to close it. This becomes the normal conventions doc as gaps close.
 
 ## 3. Ask before replacing anything people depend on
 
 Keep the existing backend, logger library and vendor agent unless they block the target. Ask, with a recommendation, before:
 
-- **Replacing a vendor SDK or agent with OpenTelemetry.** Most APM vendors accept OTLP, so the usual path is to keep the backend and change only how data reaches it. Run both side by side for a while if dashboards depend on the vendor's own span names.
-- **Changing the logger library.** The rules in `logging-best-practices` can usually be met with the logger the project has.
-- **Renaming fields or spans that dashboards and alerts use.** List what would break in the PR.
+- **Replacing a vendor SDK/agent with OpenTelemetry.** Most APM vendors accept OTLP, so keeping the backend while switching to OTel is usually low-risk; run side by side briefly if dashboards depend on vendor span names.
+- **Changing the logger library** (if using a logged-event backend).
+- **Renaming fields or spans** that existing alerts or dashboards query. List every breakage in the PR.
 
 ## 4. Close the gaps in the usual split
 
-The work still lands as tracing first and logging second, on the same branch names. Each PR closes the gaps of its half:
+Keep the two-half split (`observability/tracing` then `observability/wide-events`), splitting further by service or package on large codebases. Keep each converted service/package complete — never half-converted:
 
-- **Tracing:** add the helper next to whatever exists, convert inline spans to definitions, add request context and propagation, decide sampling. Remove a vendor's manual span calls only where the helper now covers them.
-- **Logging:** add the wide-event middleware, then convert log calls to `enrich()` package by package, starting with the busiest paths.
-
-A large codebase may need several PRs per half. Split by package or service, and keep each one complete: a package is either converted or not, never half.
+- **Tracing & units of work:** introduce the zero-dependency telemetry facade and service wiring, replace inline spans with definition-level spans on the three narrow traced layers, add request context + propagation + batch-item linked roots, and decide sampling.
+- **Wide events & privacy:** wire the wide-event middleware ahead of exception handlers, suppress noisy duplicate framework logs, stop exporting raw `Exception.Message`, convert in-request logs to `enrich()` package by package starting with the busiest paths, and add the schema-drift check.
 
 ## Lint rules on an existing codebase
 
-A rule that reports 2,000 violations on day one either blocks the PR or gets turned off. Land it with a **baseline** instead:
+A rule reporting hundreds of existing violations on day one blocks adoption or gets disabled. Land it with a **shrinking baseline**:
 
-1. Add the rule as written in [tracing.md](tracing.md#8-a-lint-rule-that-fails-the-build) or [wide-events.md](wide-events.md#step-4-replace-what-is-there-and-keep-it-replaced).
-2. Record the existing violations in a baseline file the linter or a small script reads (ESLint's suppressions, a `.baseline` list, a ratchet in the test). New code must pass; old violations are tolerated.
-3. The baseline may only shrink. CI fails if it grows, and every conversion PR removes its entries.
-4. Record the baseline and its current size in the conventions doc. The maintenance pass checks that it shrinks.
-
-The "done when" lists in the references count a baselined rule as running, as long as the baseline exists, only shrinks, and new code passes.
+1. Add the lint/analyzer/test rule as written in [tracing.md](tracing.md#6-mechanical-guardrails) and [wide-events.md](wide-events.md#step-3-privacy-exception-hygiene--log-cleanup).
+2. Capture existing violations in a committed baseline file (ESLint suppressions, ArchUnit `FreezingArchRule`, or a `.baseline` ratchet checked by a test). New code must pass; existing entries are tolerated temporarily.
+3. Fail CI if the baseline grows; shrink it in every conversion PR.
+4. Record each baseline and its current size in `docs/observability.md`.
 
 ## 5. Finish
 
-When the gaps list is empty and any baseline is gone, the project is no different from one this skill set up. Remove the Gaps section, set `Last swept`, and from then on use the [maintenance pass](maintenance.md).
+Once the Gaps section and baselines are empty, remove both sections, set `Last swept`, and switch to the [maintenance pass](maintenance.md).
 
-The final report adds: what was kept and why, what was replaced with whose approval, what still depends on old names, and the baseline sizes before and after.
+In the final report, state: what was kept and why, what was replaced with whose approval, what still depends on legacy names, and baseline sizes before vs after.

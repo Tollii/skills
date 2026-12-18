@@ -90,7 +90,7 @@ its `.claude/settings.json`.
 
 | Skill | What it does |
 |---|---|
-| [observability](skills/observability) | OpenTelemetry tracing plus wide-event logging for servers, browsers, mobile and edge, with TypeScript, C# and Java examples. Sets it up, adopts an existing setup, runs maintenance passes, or helps with a single change. |
+| [observability](skills/observability) | OpenTelemetry tracing plus root-span wide events for servers, workers, browsers, mobile and edge, with C#/.NET, TypeScript, Java, Python, Go and Rust blueprints. Bootstraps, adopts, reviews diffs across exit paths, and runs maintenance sweeps. |
 
 ### UI and motion
 

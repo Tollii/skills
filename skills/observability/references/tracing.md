@@ -1,108 +1,98 @@
-# PR 1: tracing
+# PR 1: tracing and unit of work
 
-Branch: `observability/tracing`, from the default branch.
+Branch: `observability/tracing`, from the default branch. Read [architecture.md](architecture.md) first for the two-module split and lifecycle invariants.
 
 ## What to build
 
-### 1. SDK setup in one module
+### 1. Zero-dependency facade + one-call SDK wiring
 
-It loads before anything else and sets the service name, version, commit, environment and region as resource attributes. Start from [assets/sdk-setup.md](../assets/sdk-setup.md) ([C#](../assets/dotnet.md), [Java](../assets/java.md)), which also shows how to keep the app running, and still recording spans, with no endpoint set.
+- Put the tiny API (`traced`, `setRequestContext`, `enrich` / internal `UnitOfWork`) in a standalone module or package with zero web-framework or exporter dependencies so domain libraries can depend on it safely.
+- Put OpenTelemetry SDK setup, exporters, resource attributes (`service.name`, `service.version`, `vcs.ref.head.revision`, `deployment.environment.name`, `cloud.region`), instrumentation packages, span processor, and error-response correlation (`traceId` / `requestId`) in one service-wiring module loaded first at startup.
+- Keep the app running (and still creating spans for tests) when no OTLP or vendor endpoint is set.
+- Start from [assets/dotnet.md](../assets/dotnet.md), [assets/typescript.md](../assets/typescript.md), [assets/java.md](../assets/java.md), or [assets/other-languages.md](../assets/other-languages.md).
 
-### 2. One tracing helper, applied where functions are defined
+### 2. One tracing helper, applied at the definition — in three places only
 
-A function is traced by wrapping its definition, not by opening a span inside its body or at its call sites. Start from [assets/tracing-helper.md](../assets/tracing-helper.md), or the [C#](../assets/dotnet.md) and [Java](../assets/java.md) equivalents:
+The facade module is the **only** file that owns a tracer / `ActivitySource`. When a method needs its own span, wrap its definition (or make its body the helper call), never mid-method or at call sites:
 
 ```ts
-// at the definition
-export const getReceipt = traced("receipts.getReceipt", async (id: string) => {
-  // ...
+export const readGroupNames = traced("ldap.read_group_names", async (tenantId: string) => {
+  // LDAP has no OpenTelemetry instrumentation; without this span the time is invisible.
 });
 ```
 
-The helper's module is the only file that touches the tracer.
+Use manual spans in **three places only**:
 
-Why definitions and not inline spans: every caller gets the span for free, nobody can forget to end one, and a linter can check coverage mechanically. Inline spans drift, and no tool can tell you which ones are missing.
+1. **Non-HTTP roots:** background jobs, reconciliation loops, queue consumers, startup migrations, CLI entry points. Called outside any unit of work, the helper opens a root `UnitOfWork` with span kind `CONSUMER` by default.
+2. **Uninstrumented I/O:** adapters over protocols or SDKs that have no OpenTelemetry instrumentation package (LDAP, XML-RPC, custom binary protocols).
+3. **Slow or independently failing sub-steps** genuinely worth their own bar in the trace waterfall.
 
-### 3. Coverage
+**Leave everything else unspanned:**
+- **Never double-trace instrumented I/O:** official `OpenTelemetry.Instrumentation.*` / OTel auto-instrumentation packages already span HTTP clients, SQL/ORM drivers, Redis and gRPC.
+- **Never wrap handlers, endpoints or use cases by default:** the HTTP server span already covers them; enrich it via `enrich()` instead.
+- **Never trace pure computation:** domain transitions, parsers and mappers stay unspanned.
 
-Trace what crosses a boundary: every route handler and other entry point, every middleware, and every function that makes a network, database, queue, cache or file call. Pure computation is not traced; a span per helper costs money and buries the spans that matter.
+**Batch jobs and queue consumers:** inside a periodic tick or batch handler, a normal child span shares the tick's root so items overwrite each other's fields. Build a small batch-job base (like `PeriodicBatchJob<TItem>`) that gives the tick its own root (`{Job}.Tick`) and each item its own unparented `CONSUMER` root (`{Job}.Process`) linked via OTel **Span Link** to the tick root. Always detach the outer `UnitOfWork` **before** starting the item span, and always open the item's `UnitOfWork` even if the span is unsampled (`null`).
 
-**Don't trace an I/O call twice.** Where an instrumentation library already spans an I/O library (the Java agent and .NET's instrumentation packages cover JDBC, EF Core, SqlClient, HTTP clients, gRPC and most messaging clients; Node has equivalents), those calls are traced already. Wrapping the repository around them adds a second span with nothing new on it. Trace the business operation that calls them instead (a service method, use case, job or consumer), and keep manual spans for I/O that no library covers.
+### 3. Span names and health-probe filtering
 
-Make the boundary mechanical so a linter can check it. Name the **traced layers** in the conventions doc: I/O layers where nothing traces the I/O for you, and business-operation layers where something does. Use folders (`src/db/`, `src/services/`, `handlers/`), naming patterns (`*Repository`, `*Service`, `*Client`), or both. The rule the linter enforces is: every exported function in a traced layer, and every entry point, is traced. An I/O call that lives outside those layers is a sign the layer list or the code needs moving.
+- Span names are stable and low-cardinality (`Class.Method`, `module.operation`, or the route pattern). Put IDs in attributes, never in span names. Use OpenTelemetry semantic conventions where one exists (`http.*`, `rpc.*`, `db.*`, `error.type`).
+- Filter out health probes (`/health`, `/alive`) and static assets (paths with file extensions outside `/api/*`) so they do not flood traces, while keeping API routes that legitimately contain dots (e.g. hostnames or versions under `/api/*`) traced.
 
-Frameworks often take handlers as inline functions, which escape a rule about exported functions. Hoist each one into a named, exported, traced function and register that. The middleware that opens the root span is the exception: the root span is its span, so it needs no second one.
+### 4. Request context on every span
 
-### 4. Span names
+Store request-identity fields in the active `UnitOfWork` (`AsyncLocal`, `AsyncLocalStorage`, `contextvars`, `context.Context`, or OTel `Context`) and register a span processor that copies them onto every child span as it starts. Because `OnStart` only sees spans started *after* a field is set, `setRequestContext` also writes directly to the root span and active span.
 
-Stable and low-cardinality, such as `module.function` or the route pattern. Ids go in attributes, never in names. Use OpenTelemetry semantic-convention attribute names where one exists.
+Typical request-context fields:
+- `request.id` (HTTP requests only)
+- `actor.id` / `user.id` (technical ID once authenticated; forwarded across internal service hops)
+- `tenant.id` / `org.id` (set **after** authentication and **before** authorization, so `403` carries it and anonymous `401` probes never inject unvalidated route values)
+- main entity ID (e.g. `operation.id` once created or loaded)
 
-### 5. Request context on every span
+Keep HTTP attributes (`http.route`, `http.response.status_code`) on the root server span only; do not copy them into request context.
 
-Keep the request's identity in request-scoped context (AsyncLocalStorage, or the framework's equivalent) and have it copied onto each span as it starts: by a span processor you register, or by configuration where the SDK offers it (the Java agent copies baggage to spans; see [java.md](../assets/java.md#request-context)). The fields are:
+### 5. Propagation
 
-- request id
-- user id
-- tenant id
-- route
-- the ids of the domain entities the request is about
+- **In:** extract W3C `traceparent` (and `tracestate`) in the server instrumentation/middleware so each service joins the caller's trace.
+- **Out:** inject `traceparent` on every outgoing HTTP client call via official HTTP client instrumentation or the project's single `tracedFetch` wrapper.
+- **Async work:** carry trace context on queue messages and link consumers to the producer's span context.
+- **Baggage:** propagate `tracecontext` only to external systems; baggage can hold user data.
+- **Clients:** browser, mobile and edge code inject `traceparent` strictly into calls to the project's own APIs (see [backend.md](backend.md#browser-mobile-and-edge)).
 
-Set them as early in the request as they are known. A span processor only sees a span when it starts, so the function that sets a field must also write it to the root span and to the span that is active at that moment; otherwise the root span and the auth span never carry the user id. The root span gets all of them, plus the final outcome and status code when the request ends.
+### 6. Mechanical guardrails
 
-### 6. Errors the framework swallows
+Enforce the invariants in build/CI so they cannot erode:
 
-Find out what the framework does with an error a handler throws. Many catch it and turn it into a 500 response, so the middleware's `catch` never runs and the root span looks healthy. Hono does this: it keeps the error on `c.error` and calls its error handler. Mark the root span as an error from the response status as well as from a thrown error, and add a test for it.
+- **Ban raw tracer APIs outside the telemetry facade:** fail the build on direct `ActivitySource`, `Tracer`, `startSpan`, `startActiveSpan`, or `spanBuilder` use outside the single telemetry module.
+- **Host wiring & zero-dependency facade:** add an architecture test verifying every executable host wires the service-defaults setup, and the telemetry facade gains no web-framework or exporter dependencies.
+- For brownfield codebases with existing violations, land with a shrinking baseline ([adopt.md](adopt.md#lint-rules-on-an-existing-codebase)).
 
-### 7. Propagation
+### 7. Sampling
 
-- **In.** Read the incoming W3C `traceparent` (and `tracestate`) in the server middleware so the request joins the caller's trace.
-- **Out.** Inject it into every outgoing request by instrumenting the HTTP client or the one fetch wrapper the project uses.
-- **Async work.** Queue messages and job payloads carry it as well.
-- **Baggage.** Send it only to the project's own services, since it can hold user data.
-- **Clients.** Browser, mobile and edge code inject `traceparent` into calls to the project's own APIs, so a user action and the server work it causes are one trace. [backend.md](backend.md#browser-mobile-and-edge) has what that needs.
+Decide sampling in PR 1 and record it in `docs/observability.md`:
 
-### 8. A lint rule that fails the build
-
-In whatever linter the project uses (a custom ESLint rule, a Biome plugin, or a small script wired into the lint command and CI), enforce two things:
-
-- An exported function in a traced layer, or an entry point, that is not wrapped by the tracing helper is an error.
-- Opening a span anywhere but the tracing module is an error (`startSpan`, `startActiveSpan`, `ActivitySource`, `Tracer`, whatever the language uses).
-
-For a project that already has many violations, see [adopt.md](adopt.md#lint-rules-on-an-existing-codebase) for landing the rule with a baseline.
-
-If the project has a lint command but no working linter configuration, set up the smallest one that runs the rule, and say so in the PR.
-
-Allow an opt-out comment that must give a reason, for the rare function that should not be traced. Run the rule over the whole repo and fix everything it finds. The PR is not done while the rule reports anything.
-
-### 9. Sampling
-
-Decide it in PR 1 and write it in the conventions doc.
-
-- **Default: keep every trace,** with `OTEL_TRACES_SAMPLER=parentbased_always_on` set explicitly through env vars, not code. Do not rely on a vendor distro's default: Azure Monitor's samples at five traces per second unless told otherwise (see [backend.md](backend.md#azure-monitor-and-application-insights)).
-- **When volume or cost calls for sampling,** use tail sampling with one decider, as [wide-events.md](wide-events.md#sampling) describes: the service owning the root span marks it `sampling.keep`, and a Collector keeps the marked traces plus any with an error. Services keep exporting every span. SDK ratio samplers decide before the outcome is known and drop errors at the same rate as successes; use them only where no Collector can run, and say so.
-- **Counts:** once sampling is on, request and error rates come from metrics, not from counting kept spans.
-- **Clients** usually send a smaller share of healthy sessions. The server follows the client's decision through `traceparent`, so set the client's share deliberately.
+- **Default: keep every trace.** Set `OTEL_TRACES_SAMPLER=parentbased_always_on` (and explicitly override vendor defaults such as Azure Monitor's `TracesPerSecond = 5`).
+- **When volume or cost requires sampling:** use Collector tail sampling with one decider as [wide-events.md](wide-events.md#sampling) describes, and take request/error counts from OpenTelemetry metrics.
 
 ## Prove it works
 
-Do not report tracing as working on the strength of a clean typecheck. Add tests with an in-memory span exporter that show:
+Build a parallel-safe in-memory span test harness (per-request random `traceparent` matching `parentSpanId`, listener registered after host startup, awaiting server span completion) and verify:
 
-- A request produces a root span and child spans, and the children carry the request context.
-- A request arriving with a `traceparent` continues that trace id.
-- An outgoing call carries a `traceparent` header.
-- A request that ends in a server error marks the root span as an error.
-
-Then run lint, typecheck and the test suite. If you can start the app, send it one request and look at the spans that come out.
+1. A traced HTTP request produces a root `SERVER` span and instrumented child spans carrying the request context; health probes and static files are excluded while `/api/*` paths with dots are traced.
+2. An inbound request with `traceparent` continues that trace ID, and an outgoing call injects `traceparent`.
+3. A non-HTTP root `traced` call opens its own `CONSUMER` unit of work; a batch job emits one linked `CONSUMER` root per item with zero `RequestContext` bleed from the tick.
+4. A server error (`5xx` or escaped exception) marks the root span `ERROR`, while client cancellation sets `outcome = "cancelled"` without `ERROR`.
+5. Error responses (e.g. RFC 9457 `ProblemDetails`) carry `traceId` (32-hex) and `requestId`, surviving custom app error handlers.
 
 ## Done when
 
-- [ ] The lint rule runs in CI and reports nothing.
-- [ ] The four tests above pass.
-- [ ] The conventions doc exists and covers the backend, local viewing, the helper, the traced layers, the opt-out, the request-context fields and the sampling decision.
-- [ ] The PR description names the env vars to set and anything that could not be traced.
+- [ ] Mechanical guardrails run in CI and report zero violations.
+- [ ] All five proof cases above pass reliably under parallel test execution.
+- [ ] `docs/observability.md` exists and documents the backend, local viewer, facade/wiring split, traced layers, request-context table, sampling decision, and `Last swept`.
+- [ ] The PR description names required env vars and anything deliberately left out.
 
 ## References
 
-- [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/) for attribute names.
-- [W3C Trace Context](https://www.w3.org/TR/trace-context/) for `traceparent` and `tracestate`.
-- [Context propagation](https://opentelemetry.io/docs/concepts/context-propagation/) and [baggage](https://opentelemetry.io/docs/concepts/signals/baggage/) in the OpenTelemetry docs.
+- [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/)
+- [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+- [Context propagation](https://opentelemetry.io/docs/concepts/context-propagation/)
